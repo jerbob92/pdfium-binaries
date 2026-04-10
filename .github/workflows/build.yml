@@ -1,119 +1,86 @@
 name: Build
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       branch:
         description: PDFium branch
+        type: string
         required: false
         default: main
       version:
         description: PDFium version
+        type: string
         required: false
         default: ""
+      enable_v8:
+        description: Enable V8
+        type: boolean
+        required: false
+        default: false
+      is_debug:
+        description: Is debug
+        type: boolean
+        required: false
+        default: false
+      target_os:
+        description: Target OS (android|emscripten|ios|linux|mac|win)
+        type: string
+        required: true
+      target_cpu:
+        description: Target (CPU arm|arm64|ppc64|x64|x86|wasm)
+        type: string
+        required: true
+      target_environment:
+        description: Target environment (device|catalyst|musl|simulator)
+        type: string
+        required: false
+        default: ''
+      emsdk_version:
+        description: Emscripten SDK
+        type: string
+        required: false
+        default: 3.1.72
+    outputs:
+      artifact:
+        description: "The name of the artifact"
+        value: ${{ jobs.build.outputs.artifact }}
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   build:
-    name: Build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - artifact: pdfium-android-arm
-            target_os: android
-            target_cpu: arm
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-android-arm64
-            target_os: android
-            target_cpu: arm64
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-android-x64
-            target_os: android
-            target_cpu: x64
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-android-x86
-            target_os: android
-            target_cpu: x86
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-ios-arm64
-            target_os: ios
-            target_cpu: arm64
-            runner: macos-10.15
-
-          - artifact: pdfium-ios-x64
-            target_os: ios
-            target_cpu: x64
-            runner: macos-10.15
-
-          - artifact: pdfium-linux-arm
-            target_os: linux
-            target_cpu: arm
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-linux-arm64
-            target_os: linux
-            target_cpu: arm64
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-linux-x64
-            target_os: linux
-            target_cpu: x64
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-linux-x86
-            target_os: linux
-            target_cpu: x86
-            runner: ubuntu-20.04
-
-          - artifact: pdfium-mac-arm64
-            target_os: mac
-            target_cpu: arm64
-            runner: macos-10.15
-
-          - artifact: pdfium-mac-x64
-            target_os: mac
-            target_cpu: x64
-            runner: macos-10.15
-
-          - artifact: pdfium-win-arm64
-            target_os: win
-            target_cpu: arm64
-            runner: windows-2019
-
-          - artifact: pdfium-win-x64
-            target_os: win
-            target_cpu: x64
-            runner: windows-2019
-
-          - artifact: pdfium-win-x86
-            target_os: win
-            target_cpu: x86
-            runner: windows-2019
-
-          - artifact: pdfium-wasm
-            target_os: wasm
-            target_cpu: wasm
-            runner: ubuntu-20.04
-
-    runs-on: ${{ matrix.runner }}
+    outputs:
+      artifact: ${{ steps.init.outputs.artifact }}
+    runs-on: ${{ (inputs.target_os == 'ios' || inputs.target_os == 'mac') && 'macos-15' || inputs.target_os == 'win' && 'windows-2022' || 'ubuntu-24.04' }}
+    env:
+      PDFium_BRANCH: ${{ inputs.branch }}
+      PDFium_IS_DEBUG: ${{ inputs.is_debug }}
+      PDFium_TARGET_CPU: ${{ inputs.target_cpu }}
+      PDFium_TARGET_OS: ${{ inputs.target_os }}
+      PDFium_TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+      PDFium_ENABLE_V8: ${{ inputs.enable_v8 }}
+      PDFium_VERSION: ${{ inputs.version }}
+      EMSDK_VERSION: ${{ inputs.emsdk_version }}
+      MUSL_URL: ${{ secrets.MUSL_URL }}
     steps:
-      - name: Checkout this repo
-        uses: actions/checkout@v2
-      - name: Set environment variables
+      - name: Initialize
+        id: init
+        shell: bash
         run: |
-          cat >>$GITHUB_ENV <<END
-          PDFium_BRANCH=${{ github.event.inputs.branch }}
-          PDFium_CONFIGURATION=${{ matrix.cfg || 'Release' }}
-          PDFium_TARGET_CPU=${{ matrix.target_cpu }}
-          PDFium_TARGET_OS=${{ matrix.target_os }}
-          PDFium_V8=${{ matrix.v8 || 'disabled' }}
-          PDFium_VERSION=${{ github.event.inputs.version }}
-          END
-          steps/00-environment.sh
+          ARTIFACT="pdfium"
+          [ "$PDFium_ENABLE_V8" == "true" ] && ARTIFACT="$ARTIFACT-v8"
+          [ "$PDFium_TARGET_OS" != "emscripten" ] && ARTIFACT="$ARTIFACT-$PDFium_TARGET_OS"
+          [ "$PDFium_TARGET_ENVIRONMENT" != "" ] && ARTIFACT="$ARTIFACT-$PDFium_TARGET_ENVIRONMENT"
+          ARTIFACT="$ARTIFACT-$PDFium_TARGET_CPU"
+          [ "${{inputs.is_debug}}" == "true" ] && ARTIFACT="$ARTIFACT-debug"
+          echo "artifact=$ARTIFACT" >> $GITHUB_OUTPUT
+      - name: Checkout this repo
+        uses: actions/checkout@v6
+      - name: Set environment variables
+        run: steps/00-environment.sh
         shell: bash
       - name: Install (1/2)
         run: steps/01-install.sh
@@ -121,6 +88,7 @@ jobs:
       - name: Checkout PDFium
         run: steps/02-checkout.sh
         shell: bash
+        timeout-minutes: 15
       - name: Apply patches
         run: steps/03-patch.sh
         shell: bash
@@ -128,85 +96,30 @@ jobs:
         run: steps/04-install-extras.sh
         shell: bash
       - name: Configure
-        run: steps/05-configure.sh
+        run: |
+          steps/05-configure.sh
+          cat <<END >>$GITHUB_STEP_SUMMARY
+          ## args.gn
+
+          \`\`\`gn
+          $(cat pdfium/out/args.gn)
+          \`\`\`
+          END
         shell: bash
       - name: Build
         run: steps/06-build.sh
         shell: bash
-      - name: Pack
-        run: steps/07-pack.sh
+      - name: Stage
+        run: steps/07-stage.sh
+        shell: bash
+      - name: Collect licenses
+        run: steps/08-licenses.sh
         shell: bash
       - name: Upload artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ steps.init.outputs.artifact }}
           path: staging/
       - name: Test
-        run: steps/08-test.sh
+        run: steps/09-test.sh
         shell: bash
-      - name: Upload tarball to GitHub Release
-        uses: ncipollo/release-action@v1
-        if: ${{ startsWith(github.event.inputs.branch, 'chromium/') }}
-        with:
-          tag: ${{ github.event.inputs.branch }}
-          allowUpdates: true
-          draft: true
-          artifacts: pdfium*.tgz
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-  nuget:
-    name: Build NuGet packages
-    runs-on: windows-latest
-    needs: build
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v2
-      - name: Download artifacts
-        uses: actions/download-artifact@v2
-        with:
-          path: nuget
-      - name: Pack
-        shell: bash
-        run: |
-          for NUSPEC in nuget/*.nuspec; do
-            echo "::group::$NUSPEC"
-            nuget pack "$NUSPEC" -properties "version=${{ github.event.inputs.version || '0.0.0.0' }};branch=${GITHUB_REF#refs/heads/};commit=${GITHUB_SHA}"
-            echo "::endgroup::"
-          done
-      - name: Upload artifact
-        uses: actions/upload-artifact@v2
-        with:
-          name: NuGet packages
-          path: '*.nupkg'
-      - name: Push to nuget.org
-        if: ${{ startsWith(github.event.inputs.branch, 'chromium/') }}
-        run: nuget push -Source nuget.org -ApiKey ${{ secrets.NUGET_API_KEY }} *.nupkg
-
-  publish:
-    name: Publish Release
-    if: ${{ startsWith(github.event.inputs.branch, 'chromium/') }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Write release body
-        run: echo 'This version was built with branch `${{ github.event.inputs.branch }}` of PDFium' > RELEASE.md
-      - name: Get changes
-        continue-on-error: true
-        run: |
-          CURRENT_REV=${{ github.event.inputs.branch }}
-          PREVIOUS_REV=$(curl --silent "https://api.github.com/repos/${{ github.repository }}/releases/latest" | jq -r ".tag_name")
-          git clone -b "${{ github.event.inputs.branch }}" https://pdfium.googlesource.com/pdfium.git
-          cat <<END >> RELEASE.md
-          ### Changes
-          Commits between \`$PREVIOUS_REV\` and \`$CURRENT_REV\`:
-          END
-          git -C "pdfium" log origin/${PREVIOUS_REV}.. --pretty=format:'* [%s](https://pdfium.googlesource.com/pdfium/+/%H)' >> RELEASE.md
-      - name: Publish Release
-        uses: ncipollo/release-action@v1
-        with:
-          allowUpdates: true
-          bodyFile: RELEASE.md
-          draft: false
-          token: ${{ secrets.GITHUB_TOKEN }}
-          name: PDFium ${{ github.event.inputs.version }}
-          tag: ${{ github.event.inputs.branch }}

@@ -1,8 +1,8 @@
 diff --git a/config/BUILDCONFIG.gn b/config/BUILDCONFIG.gn
-index 034999175..eda58932a 100644
+index 105e194..50499f6 100644
 --- a/config/BUILDCONFIG.gn
 +++ b/config/BUILDCONFIG.gn
-@@ -456,6 +456,9 @@ if (is_android) {
+@@ -479,6 +479,9 @@ if (is_fuchsia) {
  }
  set_defaults("shared_library") {
    configs = default_shared_library_configs
